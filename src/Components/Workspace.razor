@@ -1,0 +1,182 @@
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+<header>
+  <a class="brand" href="/"><span class="mark" aria-hidden="true">✳</span> XKOVA <span class="divider">/</span> Invoicing</a>
+  <span class="badge">@(Sandbox?"Sandbox · Test Assets":"Synthetic Preview")</span>
+  @if(view?.Member!=null){
+    <nav aria-label="Account">
+      @if(!Sandbox){<button data-tour-id="switch" class="quiet" disabled="@busy" @onclick='()=>Send("switch")'>Switch to @(view.Role=="Requester"?"Payer":"Requester")</button>}
+      <button data-tour-id="logout" class="quiet" disabled="@busy" @onclick='()=>Send("logout")'>Sign Out</button>
+    </nav>
+  }
+  @if(!Sandbox){ <div id="header-guide"></div> }
+</header>
+<main aria-busy="@(busy ? "true" : "false")" data-chapter="@Chapter()">
+@if(view?.Member==null)
+{
+  <section class="welcome"><div class="eyebrow">Stablecoin Invoicing</div>
+    <h1>From Invoice<br />to Receipt</h1>
+    <p>Draft an invoice, issue a payment request and see exactly when the payer’s transfer settles.</p>
+    <button data-tour-id="login" disabled="@(!ready || busy)" @onclick='()=>Send("login")'>@(Sandbox?"Sign In With Microsoft Entra ID":"Sign In as Requester")</button>
+    @if(!Sandbox){<small>Fictional customers and simulated test funds.</small>}
+  </section>
+  <aside class="sample"><div class="eyebrow">Example Invoice</div><h2>Studio Services</h2>
+    <dl><dt>Design</dt><dd>12.00</dd><dt>Illustration</dt><dd>3.50</dd></dl><div class="big">15.50 <small>dUSDC</small></div></aside>
+}
+else
+{
+  var doc=view.Document;
+  var payer=view.Role=="Payer";
+  <section class="workspace">
+    <div class="line"><h1>@view.Role</h1><button class="quiet" disabled="@busy" @onclick="Reload">Refresh</button></div>
+    @if(Sandbox){
+      <small>Share your member ID privately with the requester</small><code>@view.Member</code>
+      <details><summary>Find an Invoice</summary><label for="lookup">Invoice reference</label>
+      <input id="lookup" @bind="lookup"/><button data-tour-id="open" disabled="@busy" @onclick='()=>Send("open")'>Open Invoice</button></details>
+    }
+    @if(view.Policies is {Length:>0} policies){
+      @foreach(var link in policies){if(Uri.TryCreate(link,UriKind.Absolute,out var uri) && uri.Scheme=="https"){<p><a target="_blank" rel="noopener noreferrer" href="@uri">Review Policy</a></p>}}
+      <button data-tour-id="consent" disabled="@busy" @onclick='()=>Send("consent")'>Accept Required Policies</button>
+    }
+    else if (!view.Ready) { <button data-tour-id="provision" disabled="@busy" @onclick='()=>Send("provision")'>Set Up Wallet</button> }
+    else if(doc==null && payer) { <p>No issued invoice yet. Switch to the requester to issue one.</p> }
+    else if(doc==null || doc.Stage=="Draft" && editing)
+    {
+      @if(Sandbox){<label for="payer">Enrolled payer ID</label><input id="payer" @bind="payerId"/>}
+      @for(int i=0;i<lines.Count;i++){
+        var n=i;
+        <div class="item" @key="lines[n]">
+          <div><label for="desc-@n">Item @(n+1)</label><input id="desc-@n" maxlength="100" @bind="lines[n].Description" /></div>
+          <div><label for="cost-@n">Line total</label><input id="cost-@n" inputmode="decimal" @bind="lines[n].Total" /></div>
+          @if(lines.Count>1){<button class="quiet" aria-label="Remove Item @(n+1)" @onclick="()=>lines.RemoveAt(n)">Remove</button>}
+        </div>
+      }
+      <div class="actions"><button class="secondary" disabled="@(lines.Count>=12)" @onclick="()=>lines.Add(new())">Add Item</button>
+        <button data-tour-id="save" disabled="@busy" @onclick='()=>Send("save")'>Save Draft</button></div>
+    }
+    else
+    {
+      <div class="balance"><div class="eyebrow">Revision @doc.Revision · @doc.Stage</div>
+        <div class="big">@doc.Total <small>@view.Symbol</small></div>
+        <p>Invoice reference</p><code>@doc.Reference</code></div>
+      <dl><dt>Requester</dt><dd>@doc.Requester</dd><dt>Payer</dt><dd>@doc.Payer</dd>
+      @foreach(var line in doc.Lines){ <dt>@line.Description</dt><dd>@line.Total</dd> }</dl>
+      @if(payer){<p>Wallet balance · @(view.Balance??"Unavailable") @view.Symbol</p>}
+      @if(view.Funding!=null){<p>Funding · @view.Funding</p><code>@view.FundingHash</code>}
+      <div class="actions">
+        @if(doc.Stage=="Draft"){
+          <button class="secondary" @onclick="Edit">Edit Draft</button><button data-tour-id="issue" disabled="@busy" @onclick='()=>Send("issue")'>Issue Invoice</button>
+        }else if(doc.Stage=="Issuing"){
+          <button data-tour-id="issue" disabled="@busy" @onclick='()=>Send("issue")'>Recover Same Request</button>
+        }else if(doc.Stage=="Issued" && !payer){
+          <button data-tour-id="cancel" class="secondary" disabled="@busy" @onclick='()=>Send("cancel")'>Cancel Invoice</button>
+        }else if(doc.Stage=="Issued"){
+          <button data-tour-id="decline" class="secondary" disabled="@busy" @onclick='()=>Send("decline")'>Decline</button>
+          @if(view.Funding==null || view.Funding=="Unknown"){
+            @if(Sandbox){<div><label for="fund">Savings debit in sandbox USD</label><input id="fund" inputmode="decimal" @bind="amount"/></div>}
+            <button data-tour-id="fund" disabled="@busy" @onclick='()=>Send("fund")'>@(view.Funding==null?"Fund Wallet":"Recover Funding")</button>
+          }
+          @if(view.Funding is not (null or "settled" or "Settled" or "Unknown")){
+            <button data-tour-id="refresh" disabled="@busy" @onclick='()=>Send("refresh")'>Check Funding</button>
+          }
+          @if(Sandbox || view.Funding=="Settled"){
+            <button data-tour-id="approve" disabled="@busy" @onclick='()=>Send("approve")'>Approve Request</button>
+          }
+        }else if(doc.Stage=="Awaiting Signature" && payer){
+          <button data-tour-id="authorize" disabled="@busy" @onclick='()=>Send("authorize")'>@(Sandbox?"Authorize Payment":"Simulate Authorization")</button>
+        }else if(doc.Stage=="Authorized" && payer && !Sandbox){
+          <button data-tour-id="sign" disabled="@busy" @onclick='()=>Send("sign")'>Simulate Signing</button>
+        }else if(doc.Stage=="Paid"){
+          <button data-tour-id="receipt" @onclick="Receipt">View Receipt</button>
+        }else if(doc.Stage is "Unknown" or "Processing" or "In Review"){
+          <button data-tour-id="refresh" disabled="@busy" @onclick='()=>Send("refresh")'>Check Status</button>
+        }
+        @if(!payer && doc.Stage is "Paid" or "Declined" or "Cancelled"){
+          <button data-tour-id="new" class="secondary" @onclick='()=>Send("new")'>New Invoice</button>
+        }
+      </div>
+    }
+  </section>
+  <aside><div class="eyebrow">Invoice Lifecycle</div><h2>One Request per Revision</h2>
+    <p>The requester can edit a draft. Issuing freezes its total and names the only payer who can approve it.</p>
+    <details open><summary>Who Acts Next?</summary>
+      <p>@(payer?"Check funds, approve the request, then authorize and sign the resulting payment.":"Share the issued reference privately with the payer. Refresh to check for a confirmed receipt.")</p>
+    </details>
+  </aside>
+}
+</main>
+<dialog id="receipt" aria-labelledby="receipt-title">
+  @if(view?.Document is {Stage:"Paid"} paid){
+    <h2 id="receipt-title">Payment Receipt</h2><p>@(Sandbox?"Sandbox":"Synthetic") · @paid.Total @view.Symbol</p>
+    <dl>@foreach(var item in paid.Lines){<dt>@item.Description</dt><dd>@item.Total</dd>}</dl>
+    <p>Payment</p><code>@paid.PaymentId</code><p>Transaction</p><code>@paid.Transaction</code>
+    <button @onclick="Print">Print Receipt</button><button data-tour-id="close" @onclick="Close">Close</button>
+  }
+  @if(!Sandbox){ <div id="receipt-guide"></div> }
+</dialog>
+@if(error!=null || notice!=null){<div class="toast" role="@(error==null?"status":"alert")"><span>@(error??notice)</span><button class="quiet" @onclick="Dismiss">Dismiss</button></div>}
+@code {
+    private string? Chapter()
+    {
+        if (Sandbox || !ready || view == null) return null;
+        if (view.Member == null) return "login";
+        var payer = view.Role == "Payer";
+        return view.Document?.Stage switch
+        {
+            null => payer ? "requester" : "save",
+            "Draft" => editing ? "save" : "issue",
+            "Issued" when !payer => "payer",
+            "Issued" => view.Funding switch { null or "Unknown" => "fund", "Settled" => "approve", _ => "funding" },
+            "Awaiting Signature" => payer ? "authorize" : "payer",
+            "Authorized" => payer ? "sign" : "payer",
+            "Processing" or "In Review" or "Unknown" => "check",
+            "Paid" => payer ? "requester" : "receipt",
+            "Cancelled" or "Declined" => payer ? "requester" : "new",
+            _ => null
+        };
+    }
+
+    [Parameter] public bool Sandbox{get;set;}
+    private sealed class Item {public string Description {get;set;}=""; public string Total{get;set;}="";}
+    private sealed record Response(View? View,string? Error,bool Navigating);
+    private IJSObjectReference? module;
+    private bool busy,editing,ready;
+    private View? view;
+    private List<Item> lines=[new()];
+    private string? error,notice;
+    private string payerId="",amount="",lookup="";
+    protected override async Task OnAfterRenderAsync(bool first)
+    {
+        if(!first)return;
+        module=await JS.InvokeAsync<IJSObjectReference>("import","./wallet.js");
+        if(!Sandbox) lines=[new(){Description="Design",Total="12.00"},new(){Description="Illustration",Total="3.50"}];
+        await Reload();StateHasChanged();
+    }
+    private async Task Receipt()=>await module!.InvokeVoidAsync("showReceipt");
+    private async Task Close()=>await module!.InvokeVoidAsync("closeReceipt");
+    private async Task Print()=>await module!.InvokeVoidAsync("printReceipt");
+    private void Edit(){editing=true;payerId=view!.Document!.Payer;lines=view.Document.Lines.Select(l=>new Item{Description=l.Description,Total=l.Total}).ToList();}
+    private Task Reload()=>Send(null);
+    private void Dismiss()=>error=notice=null;
+    private async Task Send(string? action)
+    {
+        if(module==null || busy)return;
+        busy=true;Dismiss();
+        try
+        {
+            var command=action==null?null:new Command(action,view?.Version??"",action=="open"?lookup:view?.Document?.Reference,payerId,
+                action=="save"?lines.Select(l=>new Line(l.Description,l.Total)).ToArray():null,amount);
+            var result=await module.InvokeAsync<Response>("request",new object?[]{command});
+            if(result.Navigating)return;
+            if(result.Error!=null){error=result.Error;return;}
+            if(view?.Member!=null && view.Member!=result.View?.Member || action=="new")
+            {lines=[new()]; amount=lookup=payerId="";editing=false;}
+            if(action is "save" or "open")editing=false;
+            view=result.View;ready=true;
+            notice=action switch{"save"=>"Invoice draft saved.","issue"=>"Check the saved payment request.","fund"=>"Check funding status before approval.",_=>null};
+        }
+        catch(JSException){error="Outcome unknown. Refresh this invoice before continuing.";}
+        finally{busy=false;}
+    }
+    public async ValueTask DisposeAsync(){if(module!=null)try{await module.DisposeAsync();}catch(JSDisconnectedException){}}
+}

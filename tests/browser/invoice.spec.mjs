@@ -1,0 +1,56 @@
+import { test,expect } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import path from 'node:path';
+const accessible=async page=>{
+  const {violations}=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze();
+  expect(violations.map(v=>[v.id,v.nodes.map(n=>n.target)])).toEqual([]);
+};
+for(const width of [1320,375])test('issue and settle '+width,async({page})=>{
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const click=name=>button(name).click();
+  await page.setViewportSize({width,height:860});
+  await page.goto('/');
+  await accessible(page);
+  await click('Sign In as Requester');
+  await click('Save Draft');
+  await click('Edit Draft');
+  await page.locator('#cost-0').fill('0.0000001');
+  await click('Save Draft');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.locator('#cost-0')).toHaveValue('0.0000001');
+  await page.locator('#cost-0').fill('4.50');
+  await click('Save Draft');
+  await expect(page.getByText(/Revision 2 · Draft/)).toBeVisible();
+  await click('Issue Invoice');
+  await expect(page.getByText(/Revision 2 · Issued/)).toBeVisible();
+  await accessible(page);
+  await click('Switch to Payer');
+  await click('Fund Wallet');
+  await click('Check Funding');
+  await click('Approve Request');
+  await expect(button('View Receipt')).toHaveCount(0);
+  await click('Simulate Authorization');
+  await click('Simulate Signing');
+  await click('Check Status');
+  await click('View Receipt');
+  await expect(page.getByRole('dialog')).toContainText('8 dUSDC');
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await accessible(page);
+  if(process.env.PREVIEW_SCREENSHOTS)
+    await page.screenshot({path:path.resolve(process.env.PREVIEW_SCREENSHOTS,'receipt-'+width+'.png')});
+  await page.keyboard.press('Escape');
+  await expect(button('View Receipt')).toBeFocused();
+  await click('Switch to Requester');
+  await expect(button('View Receipt')).toBeVisible();
+  await click('Sign Out');
+  await expect(button('View Receipt')).toHaveCount(0);
+});
+test('isolates previews and refuses a missing CSRF proof',async({page,request})=>{
+  await page.goto('/');
+  await page.getByRole('button',{name:'Sign In as Requester'}).click();
+  await page.getByRole('button',{name:'Save Draft'}).click();
+  const result=await request.get('/wallet',{headers:{'X-Wallet':'1'}});
+  expect((await result.json()).view.document).toBeNull();
+  const denied=await request.post('/wallet',{headers:{'X-Wallet':'1',Origin:new URL(page.url()).origin},data:{action:'login',version:'forged'}});
+  expect(denied.status()).toBe(403);
+});
